@@ -15,11 +15,11 @@ anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 which = "8.0"
 semver = "1.0"
 regex = "1.12"
 async-trait = "0.1"
-shell-words = "1.1"
 dirs = "6.0"
 sysinfo = "0.38.4"
 wax = "0.7.0"

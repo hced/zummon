@@ -76,6 +76,19 @@ fn ensure_session_environment() {
     }
 }
 
+/// Local-time log stamp in `YYYYMMDD_HHMMSS.MSEC` form. The space that
+/// separates it from the level is written by the formatting layer itself.
+struct ZummonTime;
+
+impl tracing_subscriber::fmt::time::FormatTime for ZummonTime {
+    fn format_time(
+        &self,
+        writer: &mut tracing_subscriber::fmt::format::Writer<'_>,
+    ) -> std::fmt::Result {
+        write!(writer, "{}", chrono::Local::now().format("%Y%m%d_%H%M%S%.3f"))
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Restore environment before anything else happens
@@ -96,13 +109,13 @@ async fn main() -> Result<()> {
         if cli.debug {
             let console_layer = tracing_subscriber::fmt::layer()
                 .with_target(false)
-                .without_time()
+                .with_timer(ZummonTime)
                 .with_writer(std::io::stdout)
                 .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG);
             let file_layer = tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_target(false)
-                .without_time()
+                .with_timer(ZummonTime)
                 .with_writer(log_file)
                 .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG);
             tracing_subscriber::registry()
@@ -118,7 +131,7 @@ async fn main() -> Result<()> {
             let file_layer = tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_target(false)
-                .without_time()
+                .with_timer(ZummonTime)
                 .with_writer(log_file)
                 .with_filter(level_filter);
             tracing_subscriber::registry().with(file_layer).init();
@@ -128,7 +141,7 @@ async fn main() -> Result<()> {
         tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_target(false)
-            .without_time()
+            .with_timer(ZummonTime)
             .with_writer(std::io::stdout)
             .init();
     }
