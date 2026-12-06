@@ -6,6 +6,7 @@ use crate::zummon_debug;
 use anyhow::{Context, Result, anyhow};
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::process::Command;
 
 // ============================================================================
@@ -491,23 +492,20 @@ fn shell_quote(s: &str) -> String {
 // ============================================================================
 
 pub async fn execute_if_focused_command(cmd_str: &str) -> Result<()> {
-    let parts = shell_words::split(cmd_str).context("Failed to parse if-focused command")?;
-
-    let (program, args) = parts
-        .split_first()
-        .ok_or_else(|| anyhow!("Empty if-focused command"))?;
-
     let (shell, shell_arg) = if cfg!(target_os = "windows") {
         ("cmd", "/C")
     } else {
         ("sh", "-c")
     };
 
-    let full_cmd = format!("{} {}", program, args.join(" "));
+    // Pass the string through verbatim. Splitting it and re-joining the parts
+    // stripped quoting, so `--if-focused "app --title 'two words'"` lost its
+    // grouping; let the shell parse exactly what the user wrote.
+    zummon_debug!("Executing if-focused command: {}", cmd_str);
 
-    let child = Command::new(shell)
+    let mut child = Command::new(shell)
         .arg(shell_arg)
-        .arg(&full_cmd)
+        .arg(cmd_str)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -518,7 +516,26 @@ pub async fn execute_if_focused_command(cmd_str: &str) -> Result<()> {
         "If-focused command spawned with PID: {}",
         child.id().unwrap_or(0)
     );
-    std::mem::forget(child);
+
+    // Fire-and-forget normally. Under --debug, watch briefly so a missing
+    // binary (common when a desktop shortcut's PATH lacks ~/.local/bin) is
+    // reported instead of vanishing into /dev/null.
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        match tokio::time::timeout(Duration::from_secs(1), child.wait()).await {
+            Ok(Ok(status)) if !status.success() => {
+                zummon_debug!(
+                    "If-focused command exited with {}; if it was not found, use an absolute path (shortcut environments may not include ~/.local/bin on PATH)",
+                    status
+                );
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => zummon_debug!("Could not wait for if-focused command: {}", err),
+            // Still running after a second: leave it alone.
+            Err(_) => std::mem::forget(child),
+        }
+    } else {
+        std::mem::forget(child);
+    }
 
     Ok(())
 }

@@ -1,7 +1,8 @@
 // src/adapters/macos.rs - macOS window system implementation
-use crate::cli::WindowStateFlag;
 use crate::focus;
-use crate::traits::{Adapter, WindowState};
+use crate::traits::{
+    Adapter, Capabilities, Heuristics, MatchSpec, WindowState, title_allows, title_is_exact,
+};
 use crate::zummon_debug;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -123,7 +124,7 @@ return output
         if let Some((app_id, score)) = best_match {
             zummon_debug!("Best fuzzy match: '{}' with score {:.3}", &app_id, score);
             if score >= 0.6 {
-                self.find_window(&app_id).await
+                self.find_window(&MatchSpec::app(&app_id)).await
             } else {
                 zummon_debug!("Score too low ({:.3} < 0.6), rejecting", score);
                 Ok(None)
@@ -175,18 +176,44 @@ impl Adapter for MacOSAdapter {
         self
     }
 
-    async fn find_window(&self, app_id: &str) -> Result<Option<String>> {
+    fn platform_name(&self) -> &'static str {
+        "macOS"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            fullscreen: true,
+            maximize_edges: true,
+            floating: false,
+            window_kinds: false,
+            heuristics: Heuristics::Fuzzy,
+        }
+    }
+
+    async fn find_window(&self, spec: &MatchSpec<'_>) -> Result<Option<String>> {
         let windows = self.get_windows_applescript().await?;
-        let app_id_lower = app_id.to_lowercase();
+        let query = spec.app_id.to_lowercase();
 
         if tracing::enabled!(tracing::Level::DEBUG) {
             let available_ids: Vec<String> = windows.iter().map(|w| w.app_id.clone()).collect();
             zummon_debug!("Available app_ids: {:?}", available_ids);
         }
 
+        let matches_app = |w: &MacOSWindow| w.app_id.to_lowercase().ends_with(&query);
+
+        if let Some(pattern) = spec.title
+            && let Some(window) = windows
+                .iter()
+                .rev()
+                .find(|w| matches_app(w) && title_is_exact(Some(pattern), &w.title))
+        {
+            return Ok(Some(window.id.clone()));
+        }
+
         let matching = windows
             .iter()
-            .rfind(|w| w.app_id.to_lowercase().ends_with(&app_id_lower));
+            .rev()
+            .find(|w| matches_app(w) && title_allows(spec.title, &w.title));
 
         Ok(matching.map(|w| w.id.clone()))
     }
@@ -251,25 +278,6 @@ end tell
     async fn get_window_ids(&self) -> Result<Vec<String>> {
         let windows = self.get_windows_applescript().await?;
         Ok(windows.iter().map(|w| w.id.clone()).collect())
-    }
-
-    async fn validate_states(&self, states: Vec<WindowStateFlag>) -> Result<Vec<WindowState>> {
-        let supported = ["fullscreen", "maximize-edges"];
-        Ok(states
-            .iter()
-            .filter_map(|s| {
-                let abstract_state = s.to_abstract_state();
-                if supported.contains(&abstract_state) {
-                    match abstract_state {
-                        "fullscreen" => Some(WindowState::Fullscreen),
-                        "maximize-edges" => Some(WindowState::MaximizeEdges),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect())
     }
 
     async fn apply_states_to_window(&self, window_id: &str, states: &[WindowState]) -> Result<()> {

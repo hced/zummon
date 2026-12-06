@@ -55,6 +55,9 @@ UNIVERSAL OPTIONS
 
    Application Matching:
      --app-id <ID>         Explicitly set the window class/ID for matching
+     --title <PATTERN>     Require the window title to match PATTERN (case-
+                           insensitive; exact title preferred, else substring).
+                           Combined with --app-id/APP, not a replacement for it
      --class <NAME>        Set custom window class for both launch and matching
 
    Terminal (TUI) Applications:
@@ -80,8 +83,12 @@ PLATFORM-SPECIFIC OPTIONS
      --fullscreen          Launch window in fullscreen mode
      --maximized           Maximize window (shorthand for --maximized-to-edges)
      --maximized-to-edges  Stretch window to screen edges
-     --floating            Launch window as floating rather than tiled
      --override            Apply window state flags when focusing existing windows
+
+   Linux (Niri, Hyprland, Sway):
+     --floating            Launch window as floating rather than tiled
+                           (KWin has no floating mode: the flag is ignored
+                           with a note on stderr)
 
    macOS, Windows:
      --fullscreen          Launch window in fullscreen mode
@@ -178,6 +185,11 @@ pub struct Cli {
     #[arg(long, alias = "appid")]
     pub app_id: Option<String>,
 
+    /// Require the window title to match this pattern (case-insensitive; an
+    /// exact title is preferred over a substring). Combined with the app id.
+    #[arg(long)]
+    pub title: Option<String>,
+
     #[arg(long)]
     pub class: Option<String>,
 
@@ -213,6 +225,8 @@ pub struct Cli {
     #[arg(long, alias = "maximized-to-edges", alias = "maximize-to-edges")]
     pub maximized_to_edges: bool,
 
+    /// Launch the window as floating rather than tiled (Niri/Hyprland/Sway;
+    /// KWin has no floating mode and ignores the flag with a note).
     #[arg(long)]
     pub floating: bool,
 

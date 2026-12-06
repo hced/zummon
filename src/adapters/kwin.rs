@@ -6,8 +6,11 @@
 // so anything zummon needs back (the window list) is sent over the session bus
 // with callDBus() and picked up by a `busctl monitor` watching the private
 // se.zummon.KwinBridge interface.
-use crate::cli::WindowStateFlag;
-use crate::traits::{Adapter, WindowState};
+use crate::focus;
+use crate::traits::{
+    Adapter, Capabilities, Heuristics, MatchSpec, WindowKind, WindowState, title_allows,
+    title_is_exact,
+};
 use crate::zummon_debug;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -61,14 +64,43 @@ __BODY__
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KdeWindow {
+    /// KWin `internalId` (a UUID string with braces).
     pub id: String,
+    /// Best application id: window class (`resourceClass`), else the desktop
+    /// file name. This is KWin's equivalent of Niri's `app_id`.
     pub app_id: String,
+    /// WM_CLASS instance (X11) / extra Wayland hint. Often the binary name.
+    pub resource_name: String,
+    /// `.desktop` file name, e.g. `org.mozilla.firefox`.
+    pub desktop_file_name: String,
     pub title: String,
     pub is_focused: bool,
     pub is_fullscreen: bool,
     pub is_maximized: bool,
+    /// KWin's `specialWindow`: panels, desktops, splash screens, ...
+    pub is_special: bool,
+    /// NETWM window type (0 = normal, 5 = dialog, 11 = popup menu, ...).
+    pub window_type: i32,
+    /// Position in the window stack; higher means closer to the top.
+    pub stacking_order: i32,
     pub workspace: i32,
     pub pid: u32,
+}
+
+impl KdeWindow {
+    fn kind(&self) -> WindowKind {
+        match self.window_type {
+            0 => WindowKind::Normal,
+            1 => WindowKind::Desktop,
+            2 => WindowKind::Dock,
+            4 | 10 | 11 | 14 => WindowKind::Popup,
+            5 => WindowKind::Dialog,
+            9 => WindowKind::Splash,
+            12 => WindowKind::Tooltip,
+            13 | 17 => WindowKind::Notification,
+            _ => WindowKind::Other,
+        }
+    }
 }
 
 pub struct KwinAdapter {
@@ -266,10 +298,15 @@ impl KwinAdapter {
             return {
                 id: String(window.internalId),
                 app_id: window.resourceClass || window.desktopFileName || "",
+                resource_name: window.resourceName || "",
+                desktop_file_name: window.desktopFileName || "",
                 title: window.caption || "",
                 is_focused: window === workspace.activeWindow,
                 is_fullscreen: !!window.fullScreen,
                 is_maximized: window.maximizeMode === 3,
+                is_special: !!window.specialWindow,
+                window_type: window.windowType | 0,
+                stacking_order: window.stackingOrder | 0,
                 workspace: (window.desktops && window.desktops.length > 0)
                     ? (window.desktops[0].x11DesktopNumber || 0)
                     : 0,
@@ -295,6 +332,155 @@ impl KwinAdapter {
         // KWin has no explicit tiled/floating state: anything that is neither
         // fullscreen nor maximized counts as "Floating" here.
         WindowState::Floating
+    }
+
+    /// The three id fields KWin can match on: Wayland `app_id`/window class,
+    /// the X11 instance name, and the desktop file name.
+    fn id_fields(window: &KdeWindow) -> [&str; 3] {
+        [
+            &window.app_id,
+            &window.resource_name,
+            &window.desktop_file_name,
+        ]
+    }
+
+    fn matches_app_id(window: &KdeWindow, query_lower: &str) -> bool {
+        Self::id_fields(window).iter().any(|field| {
+            let field = field.trim();
+            !field.is_empty() && field.to_lowercase().ends_with(query_lower)
+        })
+    }
+
+    fn matches_app_id_exactly(window: &KdeWindow, query_lower: &str) -> bool {
+        Self::id_fields(window).iter().any(|field| {
+            let field = field.trim();
+            !field.is_empty() && field.to_lowercase() == query_lower
+        })
+    }
+
+    /// Pick the best window among the matches: exact title first, then the
+    /// focused window, then real app windows over dialogs over popups/panels,
+    /// then the highest stacking order.
+    ///
+    /// KWin's `windowList()` is in creation order, not stacking order, so
+    /// ranking on `stackingOrder` (and focus) is what makes `--if-focused`
+    /// reliable when an app has more than one window open.
+    fn select_best<'a>(
+        windows: &'a [KdeWindow],
+        spec: &MatchSpec<'_>,
+        predicate: impl Fn(&KdeWindow) -> bool,
+    ) -> Option<&'a KdeWindow> {
+        windows
+            .iter()
+            .filter(|window| predicate(window))
+            .filter(|window| title_allows(spec.title, &window.title))
+            .max_by_key(|window| {
+                (
+                    title_is_exact(spec.title, &window.title) as u8,
+                    window.is_focused as u8,
+                    Self::kind_rank(window),
+                    window.stacking_order,
+                )
+            })
+    }
+
+    fn kind_rank(window: &KdeWindow) -> i32 {
+        if window.is_special {
+            return -5;
+        }
+        match window.kind() {
+            WindowKind::Normal => 30,
+            WindowKind::Dialog => 20,
+            WindowKind::Splash => 15,
+            WindowKind::Other => 10,
+            WindowKind::Popup | WindowKind::Tooltip | WindowKind::Notification => 0,
+            WindowKind::Dock => -10,
+            WindowKind::Desktop => -20,
+        }
+    }
+
+    /// Fallback used when the process is running but no window id matched:
+    /// match the owning process (including its children, which covers
+    /// Electron/Java/AppImage helpers), then fall back to fuzzy matching.
+    pub async fn find_window_with_heuristics(&self, binary: &str) -> Result<Option<String>> {
+        let windows = self.get_windows().await?;
+
+        let pids: Vec<u32> = focus::find_processes(binary)?
+            .into_iter()
+            .map(|pid| pid.as_u32())
+            .collect();
+
+        if !pids.is_empty() {
+            let by_pid = windows
+                .iter()
+                .filter(|window| window.pid != 0 && focus::pid_in_ancestry(window.pid, &pids))
+                .max_by_key(|window| {
+                    (
+                        window.is_focused as u8,
+                        Self::kind_rank(window),
+                        window.stacking_order,
+                    )
+                });
+            if let Some(window) = by_pid {
+                zummon_debug!(
+                    "Heuristic PID match: '{}' (pid {}) for '{}'",
+                    window.app_id,
+                    window.pid,
+                    binary
+                );
+                return Ok(Some(window.id.clone()));
+            }
+        }
+
+        let binary_name = Path::new(binary)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let variants = focus::generate_variants(&binary_name);
+        zummon_debug!("Testing variants: {:?}", variants);
+
+        let mut best: Option<(&KdeWindow, f32)> = None;
+        for window in &windows {
+            let mut candidates: Vec<&str> = Self::id_fields(window)
+                .into_iter()
+                .filter(|field| !field.trim().is_empty())
+                .collect();
+            // Class-less clients (WebKitGTK/Tauri on Wayland) only have a title
+            // to match on; other titles are deliberately left out so a stray
+            // "firefox" title can't steal an unrelated window.
+            if window.app_id.trim().is_empty() {
+                candidates.push(&window.title);
+            }
+
+            for candidate in candidates {
+                for variant in &variants {
+                    let score =
+                        pas_fuzzy_search::PasFuzzySearch::new(variant.to_lowercase()).score(candidate);
+                    let is_better = match best {
+                        Some((_, best_score)) => score > best_score,
+                        None => true,
+                    };
+                    if is_better {
+                        best = Some((window, score));
+                    }
+                }
+            }
+        }
+
+        if let Some((window, score)) = best {
+            zummon_debug!(
+                "Best fuzzy match: '{}' with score {:.3}",
+                window.app_id,
+                score
+            );
+            if score >= 0.6 {
+                return Ok(Some(window.id.clone()));
+            }
+            zummon_debug!("Score too low ({:.3} < 0.6), rejecting", score);
+        }
+
+        Ok(None)
     }
 
     #[allow(dead_code)]
@@ -340,41 +526,81 @@ impl Adapter for KwinAdapter {
         self
     }
 
-    async fn find_window(&self, app_id: &str) -> Result<Option<String>> {
+    fn platform_name(&self) -> &'static str {
+        "KWin (KDE Plasma)"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            fullscreen: true,
+            maximize_edges: true,
+            // KWin has no tiled/floating toggle, so --floating is reported as
+            // unsupported rather than silently dropped.
+            floating: false,
+            window_kinds: true,
+            heuristics: Heuristics::PidThenFuzzy,
+        }
+    }
+
+    async fn find_window(&self, spec: &MatchSpec<'_>) -> Result<Option<String>> {
         let windows = self.get_windows().await?;
-        let app_id_lower = app_id.to_lowercase();
+        let query = spec.app_id.to_lowercase();
 
         if tracing::enabled!(tracing::Level::DEBUG) {
-            let available_ids: Vec<String> = windows.iter().map(|w| w.app_id.clone()).collect();
-            zummon_debug!("Available app_ids: {:?}", available_ids);
+            let available: Vec<String> = windows
+                .iter()
+                .map(|w| {
+                    format!(
+                        "{}({:?}, stacking={}, focused={})",
+                        w.app_id,
+                        w.kind(),
+                        w.stacking_order,
+                        w.is_focused
+                    )
+                })
+                .collect();
+            zummon_debug!("Available windows: {:?}", available);
         }
 
-        // `app_id` folds in KWin's resourceClass (Wayland app_id / WM_CLASS)
-        // with desktopFileName as a fallback, so a suffix match covers
-        // "org.kde.konsole" for `zummon konsole` as well as exact app ids.
-        let matching = windows
-            .iter()
-            .rev()
-            .find(|w| w.app_id.to_lowercase().ends_with(&app_id_lower));
+        if let Some(window) = Self::select_best(&windows, spec, |w| {
+            Self::matches_app_id_exactly(w, &query)
+        }) {
+            zummon_debug!(
+                "Matched '{}' exactly ({:?}, stacking {}, focused {})",
+                window.app_id,
+                window.kind(),
+                window.stacking_order,
+                window.is_focused
+            );
+            return Ok(Some(window.id.clone()));
+        }
 
-        if let Some(window) = matching {
+        if let Some(window) =
+            Self::select_best(&windows, spec, |w| Self::matches_app_id(w, &query))
+        {
+            zummon_debug!(
+                "Matched '{}' by suffix ({:?}, stacking {}, focused {})",
+                window.app_id,
+                window.kind(),
+                window.stacking_order,
+                window.is_focused
+            );
             return Ok(Some(window.id.clone()));
         }
 
         // Like Niri: some Wayland apps (WebKitGTK/Tauri) map windows with an
         // empty app_id, so fall back to matching those by title.
-        let by_title = windows.iter().rev().find(|w| {
-            w.app_id.trim().is_empty() && {
-                let title = w.title.to_lowercase();
-                title == app_id_lower || (app_id_lower.len() >= 3 && title.contains(&app_id_lower))
+        if spec.title.is_none() {
+            let by_title = Self::select_best(&windows, spec, |w| {
+                w.app_id.trim().is_empty() && title_allows(Some(query.as_str()), &w.title)
+            });
+            if let Some(window) = by_title {
+                zummon_debug!(
+                    "No app_id match for '{}', matched empty-app_id window by title",
+                    spec.app_id
+                );
+                return Ok(Some(window.id.clone()));
             }
-        });
-        if let Some(window) = by_title {
-            zummon_debug!(
-                "No app_id match for '{}', matched empty-app_id window by title",
-                app_id
-            );
-            return Ok(Some(window.id.clone()));
         }
 
         Ok(None)
@@ -386,6 +612,10 @@ impl Adapter for KwinAdapter {
     }
 
     async fn focus_window(&self, window_id: &str) -> Result<()> {
+        // Setting `workspace.activeWindow` goes through KWin's
+        // Workspace::activateWindow(), which raises the window, unminimizes it,
+        // and switches virtual desktop and activity when the window lives
+        // elsewhere (the default activation policy is SwitchToOtherDesktop).
         let body = format!(
             "var window = __zummon_win({});\n\
              if (window) {{\n\
@@ -432,27 +662,6 @@ impl Adapter for KwinAdapter {
         Ok(windows.iter().map(|w| w.id.clone()).collect())
     }
 
-    async fn validate_states(&self, states: Vec<WindowStateFlag>) -> Result<Vec<WindowState>> {
-        // KWin only exposes fullscreen and maximize; there is no tiled/floating
-        // toggle, so --floating is not offered here.
-        let supported = ["fullscreen", "maximize-edges"];
-        Ok(states
-            .iter()
-            .filter_map(|s| {
-                let abstract_state = s.to_abstract_state();
-                if supported.contains(&abstract_state) {
-                    match abstract_state {
-                        "fullscreen" => Some(WindowState::Fullscreen),
-                        "maximize-edges" => Some(WindowState::MaximizeEdges),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect())
-    }
-
     async fn apply_states_to_window(&self, window_id: &str, states: &[WindowState]) -> Result<()> {
         let windows = self.get_windows().await?;
         let window = windows
@@ -480,7 +689,8 @@ impl Adapter for KwinAdapter {
                     WindowState::Fullscreen => actions.push("window.fullScreen = true;"),
                     // KWin's argument order is (vertically, horizontally).
                     WindowState::MaximizeEdges => actions.push("window.setMaximize(true, true);"),
-                    // Unreachable: validate_states() drops floating on KWin.
+                    // Unreachable: --floating is reported unsupported by
+                    // capabilities() and filtered out by validate_states().
                     WindowState::Floating => {}
                 }
             }

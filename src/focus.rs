@@ -1,6 +1,6 @@
 // src/focus.rs - Window finding (direct + heuristics + process detection)
 use crate::adapters::niri::NiriAdapter;
-use crate::traits::Adapter;
+use crate::traits::{Adapter, MatchSpec};
 use crate::zummon_debug;
 use anyhow::Result;
 use std::path::Path;
@@ -12,6 +12,12 @@ use sysinfo::System;
 /// Find a running process matching `binary` using heuristic name matching.
 /// Uses sysinfo for cross-platform process enumeration (no external tools needed).
 pub fn find_process(binary: &str) -> Result<Option<sysinfo::Pid>> {
+    Ok(find_processes(binary)?.into_iter().next())
+}
+
+/// Every running process matching `binary` (KWin uses all of them so a window
+/// owned by a child process can still be attributed to the app).
+pub fn find_processes(binary: &str) -> Result<Vec<sysinfo::Pid>> {
     let binary_name = Path::new(binary)
         .file_name()
         .unwrap_or_default()
@@ -19,57 +25,96 @@ pub fn find_process(binary: &str) -> Result<Option<sysinfo::Pid>> {
         .to_string();
     let mut system = System::new_all();
     system.refresh_all();
+    let mut found = Vec::new();
     for process in system.processes().values() {
         let proc_name = process.name().to_string_lossy();
-        // Exact match
-        if proc_name == binary_name {
-            return Ok(Some(process.pid()));
+        if process_name_matches(&binary_name, &proc_name) {
+            found.push(process.pid());
         }
-        // Try stripped suffixes
-        for suffix in ["-bin", "-browser", "-stable", "-beta", "-nightly", "-dev"] {
-            if let Some(stripped) = binary_name.strip_suffix(suffix)
-                && proc_name == stripped
-            {
-                return Ok(Some(process.pid()));
-            }
+    }
+    Ok(found)
+}
+
+fn process_name_matches(binary_name: &str, proc_name: &str) -> bool {
+    // Exact match
+    if proc_name == binary_name {
+        return true;
+    }
+    // Try stripped suffixes
+    for suffix in ["-bin", "-browser", "-stable", "-beta", "-nightly", "-dev"] {
+        if let Some(stripped) = binary_name.strip_suffix(suffix)
+            && proc_name == stripped
+        {
+            return true;
         }
-        // Try stripped prefixes
-        for prefix in ["bin-", "browser-", "stable-", "beta-", "nightly-", "dev-"] {
-            if let Some(stripped) = binary_name.strip_prefix(prefix)
-                && proc_name == stripped
-            {
-                return Ok(Some(process.pid()));
-            }
+    }
+    // Try stripped prefixes
+    for prefix in ["bin-", "browser-", "stable-", "beta-", "nightly-", "dev-"] {
+        if let Some(stripped) = binary_name.strip_prefix(prefix)
+            && proc_name == stripped
+        {
+            return true;
         }
-        // Try hyphen parts
-        let parts: Vec<&str> = binary_name.split('-').collect();
-        for part in &parts {
-            if proc_name == *part {
-                return Ok(Some(process.pid()));
-            }
+    }
+    // Try hyphen parts
+    for part in binary_name.split('-') {
+        if proc_name == part {
+            return true;
         }
-        // AppImage handling
-        if binary_name.ends_with(".AppImage") || binary_name.ends_with(".appimage") {
-            let basename = binary_name
-                .replace(".AppImage", "")
-                .replace(".appimage", "");
-            if proc_name.starts_with(&basename) {
-                return Ok(Some(process.pid()));
-            }
-            let basename_parts: Vec<&str> = basename.split('-').collect();
-            for part in &basename_parts {
-                if proc_name == *part {
-                    return Ok(Some(process.pid()));
-                }
+    }
+    // AppImage handling
+    if binary_name.ends_with(".AppImage") || binary_name.ends_with(".appimage") {
+        let basename = binary_name
+            .replace(".AppImage", "")
+            .replace(".appimage", "");
+        if proc_name.starts_with(&basename) {
+            return true;
+        }
+        for part in basename.split('-') {
+            if proc_name == part {
+                return true;
             }
         }
     }
-    Ok(None)
+    false
 }
 
 /// Check if a binary is currently running using heuristic name matching.
 pub fn is_process_running(binary: &str) -> Result<bool> {
     Ok(find_process(binary)?.is_some())
+}
+
+/// Whether `pid` is one of `roots` or a descendant of one of them. Used by the
+/// KWin heuristics: a window reported by a helper process (Electron/Java/
+/// AppImage launchers) still belongs to the app zummon launched.
+#[cfg(target_os = "linux")]
+pub fn pid_in_ancestry(pid: u32, roots: &[u32]) -> bool {
+    let mut current = Some(pid);
+    for _ in 0..32 {
+        let Some(candidate) = current else {
+            break;
+        };
+        if roots.contains(&candidate) {
+            return true;
+        }
+        current = read_ppid(candidate);
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn read_ppid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    // Format: `pid (comm) state ppid ...`; comm may contain spaces/parens.
+    let after_comm = stat.rsplit_once(')')?.1;
+    let mut fields = after_comm.split_whitespace();
+    fields.next()?; // state
+    fields.next()?.parse().ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn pid_in_ancestry(_pid: u32, _roots: &[u32]) -> bool {
+    false
 }
 
 /// Terminate a running process: SIGTERM on Unix (graceful), forced kill on
@@ -186,11 +231,11 @@ pub async fn find_window_with_heuristics(
         }
     }
 
-    if let Some((app_id, score)) = best_match {
-        zummon_debug!("Best fuzzy match: '{}' with score {:.3}", &app_id, score);
-        if score >= 0.6 {
-            adapter.find_window(app_id).await
-        } else {
+            if let Some((app_id, score)) = best_match {
+            zummon_debug!("Best fuzzy match: '{}' with score {:.3}", &app_id, score);
+            if score >= 0.6 {
+                adapter.find_window(&MatchSpec::app(&app_id)).await
+            } else {
             zummon_debug!("Score too low ({:.3} < 0.6), rejecting", score);
             Ok(None)
         }

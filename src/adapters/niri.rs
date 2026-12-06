@@ -1,6 +1,7 @@
 // src/adapters/niri.rs - Niri window system implementation
-use crate::cli::WindowStateFlag;
-use crate::traits::{Adapter, WindowState};
+use crate::traits::{
+    Adapter, Capabilities, Heuristics, MatchSpec, WindowState, title_allows, title_is_exact,
+};
 use crate::zummon_debug;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -115,52 +116,67 @@ impl Adapter for NiriAdapter {
         self
     }
 
-    async fn find_window(&self, app_id: &str) -> Result<Option<String>> {
+    fn platform_name(&self) -> &'static str {
+        "Niri"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            fullscreen: true,
+            maximize_edges: true,
+            floating: true,
+            window_kinds: false,
+            heuristics: Heuristics::Fuzzy,
+        }
+    }
+
+    async fn find_window(&self, spec: &MatchSpec<'_>) -> Result<Option<String>> {
         let windows = self.get_windows_json().await?;
-        let app_id_lower = app_id.to_lowercase();
+        let query = spec.app_id.to_lowercase();
+
         if tracing::enabled!(tracing::Level::DEBUG) {
             let available_ids: Vec<String> =
                 windows.iter().filter_map(|w| w.app_id.clone()).collect();
             zummon_debug!("Available app_ids: {:?}", available_ids);
         }
-        let matching = windows
-            .iter()
-            .filter(|w| {
-                w.app_id
-                    .as_ref()
-                    .map(|id| id.to_lowercase().ends_with(&app_id_lower))
-                    .unwrap_or(false)
+
+        let matches_app = |w: &NiriWindow| {
+            w.app_id
+                .as_ref()
+                .map(|id| id.to_lowercase().ends_with(&query))
+                .unwrap_or(false)
+        };
+        // --title is an extra constraint; exact titles win over substrings.
+        if let Some(pattern) = spec.title
+            && let Some(window) = windows.iter().rev().find(|w| {
+                matches_app(w)
+                    && title_is_exact(Some(pattern), w.title.as_deref().unwrap_or(""))
             })
-            .next_back();
-        if let Some(window) = matching {
+        {
             return Ok(Some(window.id.to_string()));
         }
+        if let Some(window) = windows.iter().rev().find(|w| {
+            matches_app(w) && title_allows(spec.title, w.title.as_deref().unwrap_or(""))
+        }) {
+            return Ok(Some(window.id.to_string()));
+        }
+
         // Some Wayland apps (notably WebKitGTK/Tauri) map windows with an empty
         // app_id, so they can never match the app_id suffix scan above. Fall back
-        // to matching such windows by title instead.
-        let by_title = windows
-            .iter()
-            .filter(|w| {
+        // to matching such windows by title instead (exact, or substring for
+        // queries of at least three characters).
+        if spec.title.is_none() {
+            let by_title = windows.iter().rev().find(|w| {
                 w.app_id.as_deref().map(str::trim).unwrap_or("").is_empty()
-                    && w.title
-                        .as_ref()
-                        .map(|t| {
-                            let title = t.to_lowercase();
-                            // Exact case-insensitive match, or a substring match only
-                            // for sufficiently specific queries (avoids short, ambiguous
-                            // ones like --app-id gui matching any empty-app_id title).
-                            title == app_id_lower
-                                || (app_id_lower.len() >= 3 && title.contains(&app_id_lower))
-                        })
-                        .unwrap_or(false)
-            })
-            .next_back();
-        if let Some(window) = by_title {
-            zummon_debug!(
-                "No app_id match for '{}', matched empty-app_id window by title",
-                app_id
-            );
-            return Ok(Some(window.id.to_string()));
+                    && title_allows(Some(query.as_str()), w.title.as_deref().unwrap_or(""))
+            });
+            if let Some(window) = by_title {
+                zummon_debug!(
+                    "No app_id match for '{}', matched empty-app_id window by title",
+                    spec.app_id
+                );
+                return Ok(Some(window.id.to_string()));
+            }
         }
 
         Ok(None)
@@ -209,26 +225,6 @@ impl Adapter for NiriAdapter {
     async fn get_window_ids(&self) -> Result<Vec<String>> {
         let windows = self.get_windows_json().await?;
         Ok(windows.iter().map(|w| w.id.to_string()).collect())
-    }
-
-    async fn validate_states(&self, states: Vec<WindowStateFlag>) -> Result<Vec<WindowState>> {
-        let supported = ["fullscreen", "maximize-edges", "floating"];
-        Ok(states
-            .iter()
-            .filter_map(|s| {
-                let abstract_state = s.to_abstract_state();
-                if supported.contains(&abstract_state) {
-                    match abstract_state {
-                        "fullscreen" => Some(WindowState::Fullscreen),
-                        "maximize-edges" => Some(WindowState::MaximizeEdges),
-                        "floating" => Some(WindowState::Floating),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect())
     }
 
     async fn apply_states_to_window(&self, window_id: &str, states: &[WindowState]) -> Result<()> {

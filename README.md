@@ -7,7 +7,7 @@ Summon any application to the foreground – or launch it if it isn't running.
 
 ---
 
-**⚠ Status:** Currently this program has been tested on **Linux with Niri**. While it includes adapters for macOS, Windows, Hyprland, Sway, Mutter (GNOME) and KWin (KDE), these are **unverified** and may not work correctly. Testing and contributions are welcome.
+**⚠ Status:** This program has been tested on **Linux with Niri** and on **KDE Plasma 6 (KWin 6.8)**. It also includes adapters for macOS, Windows, Hyprland, Sway and Mutter (GNOME); those are **unverified** and may not work correctly. Testing and contributions are welcome.
 
 ---
 
@@ -53,10 +53,17 @@ zummon ~/.local/opt blender
 * **App Toggling:** Using the same flag you can create toggles between two apps: `zummon --if-focused "zummon app2" app1` + `zummon --if-focused "zummon app1" app2`.
 * **Toggle Chains:** Similarly, you can even set up multi-app toggle chains by cycling through a list of apps, launching any that aren't running yet: `zummon --if-focused "zummon app2" app1` + `zummon --if-focused "zummon app3" app2` + `zummon --if-focused "zummon app1" app3`.
 
+  The command after `--if-focused` runs in the environment zummon was started
+  from. When the binding lives in a desktop shortcut rather than a login shell,
+  use an absolute path (e.g. `$HOME/.local/bin/zummon`) — shortcut environments
+  often do not have `~/.local/bin` on `PATH`, and the failure would otherwise be
+  silent.
+
 ### Window Management
 
-- **State Flags:** Set windows to fullscreen, maximized, or floating (where supported).
+- **State Flags:** Set windows to fullscreen, maximized, or floating (where supported). Flags a platform cannot honour are reported instead of silently ignored.
 - **Override Mode:** Apply state flags to existing windows as well as new ones.
+- **Title Matching:** `--title <PATTERN>` narrows the match to a specific window when an app has several (e.g. two terminal windows).
 
 ## Platform Support Matrix
 
@@ -74,12 +81,13 @@ zummon ~/.local/opt blender
 
 ### Linux Window Systems
 
-| Feature        | Niri/Hyprland | Sway/KWin | Mutter (GNOME) |
-|----------------|---------------|-----------|----------------|
-| Focus/Launch   | Yes           | Yes       | Launch only    |
-| Heuristics     | Yes           | No        | No             |
-| Fullscreen/Max | Yes           | Yes       | No             |
-| Floating       | Yes           | Yes       | No             |
+| Feature        | Niri/Hyprland | Sway | KWin (Plasma 6) | Mutter (GNOME) |
+|----------------|---------------|------|-----------------|----------------|
+| Focus/Launch   | Yes           | Yes  | Yes (verified)  | Launch only    |
+| Heuristics     | Yes           | Yes  | Yes (pid+fuzzy) | No             |
+| Fullscreen/Max | Yes           | Yes  | Yes             | No             |
+| Floating       | Yes           | Yes  | No (no such mode) | No           |
+| Title (`--title`) | Yes        | Yes  | Yes             | No             |
 
 ## Installation
 
@@ -105,6 +113,9 @@ zummon --new-instance nvim
 
 # Use explicit app-id for matching
 zummon --app-id org.kde.dolphin dolphin
+
+# Target one specific window when several belong to the same app
+zummon --title "build" kitty
 ```
 
 ### Toggle Mode
@@ -123,7 +134,7 @@ launched as usual. If the app is not running and there is nothing to quit, the
 command succeeds as a no-op.
 
 `--toggle` cannot be combined with `--new-instance` or `--if-focused` (contradictory
-semantics). Platform support: Niri (verified), Hyprland/Sway/KWin/macOS/Windows
+semantics). Platform support: Niri and KWin (verified), Hyprland/Sway/macOS/Windows
 (implemented, untested), Mutter (not supported — launch-only).
 
 ### Terminal Applications (TUI)

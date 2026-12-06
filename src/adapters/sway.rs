@@ -1,6 +1,7 @@
 // src/adapters/sway.rs - Sway window system implementation
-use crate::cli::WindowStateFlag;
-use crate::traits::{Adapter, WindowState};
+use crate::traits::{
+    Adapter, Capabilities, Heuristics, MatchSpec, WindowState, title_allows, title_is_exact,
+};
 use crate::zummon_debug;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -103,6 +104,19 @@ impl SwayAdapter {
         format!("{}", window.id)
     }
 
+    fn get_window_title(window: &SwayNode) -> &str {
+        window
+            .name
+            .as_deref()
+            .or_else(|| {
+                window
+                    .window_properties
+                    .as_ref()
+                    .and_then(|properties| properties.title.as_deref())
+            })
+            .unwrap_or("")
+    }
+
     fn get_window_state_category(&self, window: &SwayNode) -> WindowState {
         let is_floating = window
             .floating
@@ -189,7 +203,7 @@ impl SwayAdapter {
         if let Some((app_id, score)) = best_match {
             zummon_debug!("Best fuzzy match: '{}' with score {:.3}", &app_id, score);
             if score >= 0.6 {
-                self.find_window(&app_id).await
+                self.find_window(&MatchSpec::app(&app_id)).await
             } else {
                 zummon_debug!("Score too low ({:.3} < 0.6), rejecting", score);
                 Ok(None)
@@ -206,9 +220,23 @@ impl Adapter for SwayAdapter {
         self
     }
 
-    async fn find_window(&self, app_id: &str) -> Result<Option<String>> {
+    fn platform_name(&self) -> &'static str {
+        "Sway"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            fullscreen: true,
+            maximize_edges: true,
+            floating: true,
+            window_kinds: false,
+            heuristics: Heuristics::Fuzzy,
+        }
+    }
+
+    async fn find_window(&self, spec: &MatchSpec<'_>) -> Result<Option<String>> {
         let windows = self.get_all_windows().await?;
-        let app_id_lower = app_id.to_lowercase();
+        let query = spec.app_id.to_lowercase();
 
         if tracing::enabled!(tracing::Level::DEBUG) {
             let available_ids: Vec<Option<String>> =
@@ -216,14 +244,24 @@ impl Adapter for SwayAdapter {
             zummon_debug!("Available app_ids: {:?}", available_ids);
         }
 
+        let matches_app = |w: &SwayNode| {
+            self.get_window_app_id(w)
+                .map(|id| id.to_lowercase().ends_with(&query))
+                .unwrap_or(false)
+        };
+
+        if let Some(pattern) = spec.title
+            && let Some(window) = windows.iter().rev().find(|w| {
+                matches_app(w) && title_is_exact(Some(pattern), Self::get_window_title(w))
+            })
+        {
+            return Ok(Some(self.get_window_id(window)));
+        }
+
         let matching = windows
             .iter()
-            .filter(|w| {
-                self.get_window_app_id(w)
-                    .map(|id| id.to_lowercase().ends_with(&app_id_lower))
-                    .unwrap_or(false)
-            })
-            .next_back();
+            .rev()
+            .find(|w| matches_app(w) && title_allows(spec.title, Self::get_window_title(w)));
 
         Ok(matching.map(|w| self.get_window_id(w)))
     }
@@ -273,26 +311,6 @@ impl Adapter for SwayAdapter {
     async fn get_window_ids(&self) -> Result<Vec<String>> {
         let windows = self.get_all_windows().await?;
         Ok(windows.iter().map(|w| self.get_window_id(w)).collect())
-    }
-
-    async fn validate_states(&self, states: Vec<WindowStateFlag>) -> Result<Vec<WindowState>> {
-        let supported = ["fullscreen", "maximize-edges", "floating"];
-        Ok(states
-            .iter()
-            .filter_map(|s| {
-                let abstract_state = s.to_abstract_state();
-                if supported.contains(&abstract_state) {
-                    match abstract_state {
-                        "fullscreen" => Some(WindowState::Fullscreen),
-                        "maximize-edges" => Some(WindowState::MaximizeEdges),
-                        "floating" => Some(WindowState::Floating),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect())
     }
 
     async fn apply_states_to_window(&self, window_id: &str, states: &[WindowState]) -> Result<()> {

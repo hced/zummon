@@ -17,8 +17,9 @@ macro_rules! zummon_debug {
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use cli::Cli;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use traits::{Adapter, LinuxWindowSystem, Platform};
+use traits::{Adapter, LinuxWindowSystem, MatchSpec, Platform};
 
 /// CRITICAL FIX: Restore essential session environment variables that Niri strips.
 /// By doing this at the very start of main, ALL child processes (launch, deliver_args, etc.)
@@ -80,7 +81,7 @@ async fn main() -> Result<()> {
     // Restore environment before anything else happens
     ensure_session_environment();
 
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(preprocess_env_args(std::env::args_os()));
     if cli.toggle && (cli.new_instance || cli.if_focused.is_some()) {
         return Err(anyhow!(
             "--toggle cannot be combined with --new-instance or --if-focused"
@@ -173,6 +174,10 @@ async fn main() -> Result<()> {
 
     let match_app = launch::build_match_app(&cli).await?;
     zummon_debug!("Match app ID: {}", match_app);
+    let match_spec = MatchSpec {
+        app_id: &match_app,
+        title: cli.title.as_deref(),
+    };
 
     let mut adapter: Box<dyn Adapter> = match &platform {
         Platform::Linux(window_system) => match window_system {
@@ -197,12 +202,18 @@ async fn main() -> Result<()> {
         }
     };
 
+    zummon_debug!(
+        "Capabilities ({}): {:?}",
+        adapter.platform_name(),
+        adapter.capabilities()
+    );
+
     let validated_states = adapter.validate_states(cli.window_states()).await?;
     zummon_debug!("Validated window states: {:?}", validated_states);
 
     let found_window = if !cli.new_instance {
         let mut found_window = None;
-        if let Some(window_id) = adapter.find_window(&match_app).await? {
+        if let Some(window_id) = adapter.find_window(&match_spec).await? {
             found_window = Some(window_id);
         }
 
@@ -210,7 +221,9 @@ async fn main() -> Result<()> {
         // --class set): an explicit id that doesn't match any window (e.g. an
         // app whose window reports an empty app_id) shouldn't silently launch a
         // duplicate. The process-running check and fuzzy threshold guard this.
-        if found_window.is_none() && !cli.tui {
+        // --title means the user named the exact target; guessing another
+        // window for them would defeat the point.
+        if found_window.is_none() && !cli.tui && cli.title.is_none() {
             // Use the resolved binary name (cli.app may be a versioned directory)
             // so process detection works for --latest / directory-based apps.
             let process_search_name = launch::build_process_search_name(&cli).await;
@@ -248,6 +261,17 @@ async fn main() -> Result<()> {
                             .await?
                     {
                         zummon_debug!("Heuristics (Niri) found window!");
+                        found_window = Some(window_id);
+                    }
+                } else if let Some(kwin_adapter) = adapter
+                    .as_any_mut()
+                    .downcast_mut::<adapters::kwin::KwinAdapter>()
+                {
+                    if let Some(window_id) = kwin_adapter
+                        .find_window_with_heuristics(&process_search_name)
+                        .await?
+                    {
+                        zummon_debug!("Heuristics (KWin) found window!");
                         found_window = Some(window_id);
                     }
                 } else if let Some(macos_adapter) = adapter
@@ -363,6 +387,48 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Pre-process CLI arguments to expand multi-value `--env` / `-e` flags.
+///
+/// Transforms `--env FOO=1 BAR=2` into `--env FOO=1 --env BAR=2` so that
+/// clap (which only consumes one value per `--env`) sees the standard
+/// repeated-flag form. Tokens that don't contain `=` are left untouched.
+///
+/// This means all three forms work:
+///   -e FOO=1 -e BAR=2
+///   --env FOO=1 --env BAR=2
+///   --env FOO=1 BAR=2
+fn preprocess_env_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let mut result = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg_str = args[i].to_string_lossy();
+        if arg_str == "--env" || arg_str == "-e" {
+            // Push the flag itself, then collect all following KEY=VAL tokens
+            result.push(args[i].clone());
+            i += 1;
+            let mut needs_flag = false;
+            while i < args.len() {
+                let val_str = args[i].to_string_lossy();
+                if val_str.contains('=') && !val_str.starts_with('-') {
+                    if needs_flag {
+                        result.push(OsString::from("--env"));
+                    }
+                    needs_flag = true;
+                    result.push(args[i].clone());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            result.push(args[i].clone());
+            i += 1;
+        }
+    }
+    result
 }
 
 fn default_log_path() -> PathBuf {

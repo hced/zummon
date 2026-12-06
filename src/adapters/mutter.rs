@@ -1,6 +1,5 @@
 // src/adapters/mutter.rs - GNOME/Mutter window system implementation
-use crate::cli::WindowStateFlag;
-use crate::traits::{Adapter, WindowState};
+use crate::traits::{Adapter, Capabilities, Heuristics, MatchSpec, WindowState};
 use crate::zummon_debug;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
@@ -26,7 +25,21 @@ impl Adapter for MutterAdapter {
         self
     }
 
-    async fn find_window(&self, _app_id: &str) -> Result<Option<String>> {
+    fn platform_name(&self) -> &'static str {
+        "Mutter (GNOME)"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            fullscreen: false,
+            maximize_edges: false,
+            floating: false,
+            window_kinds: false,
+            heuristics: Heuristics::None,
+        }
+    }
+
+    async fn find_window(&self, _spec: &MatchSpec<'_>) -> Result<Option<String>> {
         Err(anyhow!(
             "GNOME/Mutter does not expose a public window management API.\n\
              Window focus/state management requires a bundled GNOME Shell extension.\n\
@@ -61,10 +74,6 @@ impl Adapter for MutterAdapter {
     }
 
     async fn get_window_ids(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    async fn validate_states(&self, _states: Vec<WindowStateFlag>) -> Result<Vec<WindowState>> {
         Ok(Vec::new())
     }
 
