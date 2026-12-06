@@ -56,15 +56,20 @@ impl LinuxWindowSystem {
             return LinuxWindowSystem::Sway;
         }
 
-        // Check XDG_CURRENT_DESKTOP for KDE/GNOME
-        if let Ok(desktop) = std::env::var("XDG_CURRENT_DESKTOP") {
-            let desktop_lower = desktop.to_lowercase();
-            if desktop_lower.contains("kde") && std::env::var("WAYLAND_DISPLAY").is_ok() {
-                return LinuxWindowSystem::Kwin;
-            }
-            if desktop_lower.contains("gnome") && std::env::var("WAYLAND_DISPLAY").is_ok() {
-                return LinuxWindowSystem::Mutter;
-            }
+        // Check XDG_CURRENT_DESKTOP (plus KDE's own session markers, which
+        // survive launchers and units that drop XDG_CURRENT_DESKTOP) for
+        // KDE/GNOME. KWin is driven over D-Bus, so this also covers a Plasma
+        // X11 session.
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_lowercase();
+        let kde_session = std::env::var("KDE_FULL_SESSION").is_ok_and(|v| v == "true")
+            || std::env::var("KDE_SESSION_VERSION").is_ok();
+        if desktop.contains("kde") || kde_session {
+            return LinuxWindowSystem::Kwin;
+        }
+        if desktop.contains("gnome") && std::env::var("WAYLAND_DISPLAY").is_ok() {
+            return LinuxWindowSystem::Mutter;
         }
 
         LinuxWindowSystem::Unknown
