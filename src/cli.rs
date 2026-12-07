@@ -79,13 +79,13 @@ UNIVERSAL OPTIONS
 PLATFORM-SPECIFIC OPTIONS
    The following options depend on platform and window system support.
 
-   Linux (Niri, Hyprland, Sway, KWin):
+   Linux (Niri, Umbriel, Hyprland, Sway, KWin):
      --fullscreen          Launch window in fullscreen mode
      --maximized           Maximize window (shorthand for --maximized-to-edges)
      --maximized-to-edges  Stretch window to screen edges
      --override            Apply window state flags when focusing existing windows
 
-   Linux (Niri, Hyprland, Sway):
+   Linux (Niri, Umbriel, Hyprland, Sway):
      --floating            Launch window as floating rather than tiled
                            (KWin has no floating mode: the flag is ignored
                            with a note on stderr)
@@ -114,13 +114,13 @@ EXAMPLES
      zummon --debug --log myapp                  # Log to both stdout and file
 
    Platform-specific:
-     # Linux (Niri, Hyprland, Sway)
+     # Linux (Niri, Umbriel, Hyprland, Sway)
      zummon --maximized-to-edges --floating --override myapp
      zummon --tui --floating htop
      zummon --use-xwayland -e QT_SCALE_FACTOR=2 /path/to/legacy.AppImage
 
 PLATFORM SUPPORT
-     Linux:   Niri (full), Hyprland, Sway, KWin (KDE), Mutter (GNOME, launch only)
+     Linux:   Niri (full), Umbriel (full), Hyprland, Sway, KWin (KDE), Mutter (GNOME, launch only)
      macOS:   Quartz (core features)
      Windows: DWM (core features)
 
@@ -225,8 +225,8 @@ pub struct Cli {
     #[arg(long, alias = "maximized-to-edges", alias = "maximize-to-edges")]
     pub maximized_to_edges: bool,
 
-    /// Launch the window as floating rather than tiled (Niri/Hyprland/Sway;
-    /// KWin has no floating mode and ignores the flag with a note).
+    /// Launch the window as floating rather than tiled (Niri/Umbriel/Hyprland/
+    /// Sway; KWin has no floating mode and ignores the flag with a note).
     #[arg(long)]
     pub floating: bool,
 

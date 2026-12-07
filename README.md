@@ -7,7 +7,7 @@ Summon any application to the foreground – or launch it if it isn't running.
 
 ---
 
-**⚠ Status:** This program has been tested on **Linux with Niri** and on **KDE Plasma 6 (KWin 6.8)**. It also includes adapters for macOS, Windows, Hyprland, Sway and Mutter (GNOME); those are **unverified** and may not work correctly. Testing and contributions are welcome.
+**⚠ Status:** This program has been tested on **Linux with Niri**, on **KDE Plasma 6 (KWin 6.8)** and on **Umbriel 0.1** (the noctalia-dev compositor, with the Noctalia shell). It also includes adapters for macOS, Windows, Hyprland, Sway and Mutter (GNOME); those are **unverified** and may not work correctly. Testing and contributions are welcome.
 
 ---
 
@@ -67,7 +67,9 @@ zummon ~/.local/opt blender
 
 ## Platform Support Matrix
 
-**Note:** The program has currently only been tested on Niri. All other platforms and window systems should be regarded as untested and may not work properly. Feel free to file issue reports so they can potentially be fixed in the future.
+**Note:** The program has been tested on Niri, KDE Plasma 6 (KWin) and Umbriel. All other platforms and window systems should be regarded as untested and may not work properly. Feel free to file issue reports so they can potentially be fixed in the future.
+
+Umbriel is driven through its own JSON IPC (`umbriel windows --json`, `umbriel msg <action>`), so nothing has to be scraped or guessed: windows are matched on their real `app_id`, `pid` and title, and a window launched through Umbriel's `spawn` action carries a launch activation token and opens on the workspace you are looking at.
 
 ### Operating Systems
 
@@ -81,13 +83,13 @@ zummon ~/.local/opt blender
 
 ### Linux Window Systems
 
-| Feature        | Niri/Hyprland | Sway | KWin (Plasma 6) | Mutter (GNOME) |
-|----------------|---------------|------|-----------------|----------------|
-| Focus/Launch   | Yes           | Yes  | Yes (verified)  | Launch only    |
-| Heuristics     | Yes           | Yes  | Yes (pid+fuzzy) | No             |
-| Fullscreen/Max | Yes           | Yes  | Yes             | No             |
-| Floating       | Yes           | Yes  | No (no such mode) | No           |
-| Title (`--title`) | Yes        | Yes  | Yes             | No             |
+| Feature        | Niri/Hyprland | Umbriel  | Sway | KWin (Plasma 6) | Mutter (GNOME) |
+|----------------|---------------|----------|------|-----------------|----------------|
+| Focus/Launch   | Yes           | Yes (verified) | Yes  | Yes (verified)  | Launch only    |
+| Heuristics     | Yes           | Yes (pid+fuzzy) | Yes  | Yes (pid+fuzzy) | No             |
+| Fullscreen/Max | Yes           | Yes      | Yes  | Yes             | No             |
+| Floating       | Yes           | Yes      | Yes  | No (no such mode) | No             |
+| Title (`--title`) | Yes        | Yes      | Yes  | Yes             | No             |
 
 ## Installation
 

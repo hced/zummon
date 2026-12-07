@@ -35,6 +35,7 @@ Zummon is a cross-platform Rust CLI that summons an application to the foregroun
 | Platform/Compositor | Quit mechanism | Supported |
 |---|---|---|
 | Niri | `niri msg action close-window --id <id>` | Yes |
+| Umbriel | `umbriel msg window-close <id>` | Yes (verified) |
 | Hyprland | `hyprctl dispatch closewindow address:<addr>` (legacy) / Lua `hl.dsp.window.close` (≥ 0.55) | Yes (untested) |
 | Sway | `swaymsg '[con_id=<id>] kill'` | Yes (untested) |
 | KWin | KWin scripting `window.closeWindow()` | Yes (verified on Plasma 6.8) |
@@ -58,15 +59,15 @@ above", "activities"), so no invented alias is needed for it.
 
 ### Glossary and native equivalents
 
-| Zummon term | Meaning | Niri | KWin (Plasma 6) | Hyprland | Sway |
-|---|---|---|---|---|---|
-| app id | identity matched by `--app-id` (defaults to APP's basename) | `app_id` | window class (`resourceClass`; `resourceName` and `desktopFileName` also match) | `class` | `app_id`, else WM_CLASS `class`/`instance` |
-| title | window title, matched by `--title` | `title` | `caption` | `title` | `name` |
-| window id | opaque per-session handle | u64 | `internalId` UUID | address | con_id |
-| fullscreen | covers the whole screen | `fullscreen-window` | `window.fullScreen` | `fullscreen_state 2` | `fullscreen_mode 1` |
-| maximized-to-edges | fills the screen or work area | `maximize-window-to-edges` | `window.setMaximize(true, true)` (`maximizeMode` 3) | `fullscreen_state 1` | none (no native maximize) |
-| floating | outside the tiling layout | `move-window-to-floating` | none: KWin has no tiled/floating toggle | `togglefloating` | `floating toggle` |
-| window kind | normal / dialog / popup / tooltip / notification / dock / desktop / splash | not reported | NETWM `windowType` + `specialWindow` | `modal` only | not reported |
+| Zummon term | Meaning | Niri | Umbriel | KWin (Plasma 6) | Hyprland | Sway |
+|---|---|---|---|---|---|---|
+| app id | identity matched by `--app-id` (defaults to APP's basename) | `app_id` | `app_id` (may be empty; then matched by title) | window class (`resourceClass`; `resourceName` and `desktopFileName` also match) | `class` | `app_id`, else WM_CLASS `class`/`instance` |
+| title | window title, matched by `--title` | `title` | `title` | `caption` | `title` | `name` |
+| window id | opaque per-session handle | u64 | 32-hex-digit `id` | `internalId` UUID | address | con_id |
+| fullscreen | covers the whole screen | `fullscreen-window` | `window-toggle-fullscreen` (`fullscreen`) | `window.fullScreen` | `fullscreen_state 2` | `fullscreen_mode 1` |
+| maximized-to-edges | fills the screen or work area | `maximize-window-to-edges` | `window-toggle-maximize-to-edges` (`maximized`/`maximized_to_edges`) | `window.setMaximize(true, true)` (`maximizeMode` 3) | `fullscreen_state 1` | none (no native maximize) |
+| floating | outside the tiling layout | `move-window-to-floating` | `window-toggle-floating` (`floating`; also a whole stacking layout) | none: KWin has no tiled/floating toggle | `togglefloating` | `floating toggle` |
+| window kind | normal / dialog / popup / tooltip / notification / dock / desktop / splash | not reported | not reported | NETWM `windowType` + `specialWindow` | `modal` only | not reported |
 
 ### Capability-driven behaviour
 
@@ -79,7 +80,7 @@ things:
   dropped silently, which looked like success. On KWin, `--floating` therefore
   prints `[zummon] KWin (KDE Plasma): --floating is not supported here (no
   tiled/floating mode); ignoring.`
-- **Heuristics.** `PidThenFuzzy` (KWin) matches the window's owning process —
+- **Heuristics.** `PidThenFuzzy` (KWin, Umbriel) matches the window's owning process —
   including child processes such as Electron/Java/AppImage helpers — before
   falling back to fuzzy matching. `Fuzzy` (Niri, Hyprland, Sway, macOS,
   Windows) uses fuzzy matching alone. `None` (Mutter) never guesses.
@@ -106,6 +107,45 @@ beat popups/tooltips/panels; among equals the focused window wins, then the
 highest stacking order. The last two rules are what make `--if-focused`
 reliable when an app has several windows open (KWin's `windowList()` is in
 creation order, not stacking order).
+
+### Umbriel matching
+
+Umbriel (noctalia-dev) is driven through its own JSON IPC. The `umbriel` CLI
+resolves the socket itself (`$UMBRIEL_SOCKET`, else
+`$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`), so zummon runs
+`umbriel windows --json` for the window list and `umbriel msg <action> [args...]`
+for everything else. Detection uses `$UMBRIEL_SOCKET`, falling back to
+`XDG_CURRENT_DESKTOP`/`XDG_SESSION_DESKTOP` for launchers that drop the
+environment.
+
+The seat's focused window comes from `umbriel focused-window --json`, not from
+the `focused` member of the window list: that member is the workspace-local
+remembered focus, so one window per output can carry it. An
+`{"err":"no focused window"}` reply means "nothing focused" (overview or a
+scratchpad owning the seat), not a failure.
+
+Matching prefers an exact `app_id`, then a suffix match. Among equals an exact
+title wins, then the remembered focus, then visible windows, then windows
+outside a scratchpad, then the furthest-right column: Umbriel lists windows in
+layout order and reports neither stacking order nor creation time, and a new
+window is inserted next to the focused column.
+
+`--floating` uses `window-toggle-floating <id>` and is skipped when the window is
+already floating (a stacking layout already is). Fullscreen and
+maximize-to-edges take no window argument, so zummon focuses the target first
+and toggles only when the window is not already in that state — both actions
+toggle, and `window-toggle-maximize-to-edges` sets `maximized` as well as
+`maximized_to_edges`. `--toggle` uses `window-close <id>`, which asks the client
+to close, rather than `window-kill`, which SIGKILLs the owning process.
+
+Heuristics run PID first: window entries carry the owning `pid` (`-1` for X11
+windows without `_NET_WM_PID`, which are skipped), matched against the running
+process and its descendants, then fuzzy matching on the app id — or the title for
+clients that map without one.
+
+TUI launches go through `umbriel msg spawn <cmd>`, so the new window carries a
+launch activation token and opens on the pointer-preferred output and workspace;
+a plain `sh -c` spawn is the fallback when the IPC call fails.
 
 ## Debugging & Logging
 

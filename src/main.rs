@@ -195,6 +195,9 @@ async fn main() -> Result<()> {
     let mut adapter: Box<dyn Adapter> = match &platform {
         Platform::Linux(window_system) => match window_system {
             LinuxWindowSystem::Niri => Box::new(adapters::niri::NiriAdapter::new().await?),
+            LinuxWindowSystem::Umbriel => {
+                Box::new(adapters::umbriel::UmbrielAdapter::new().await?)
+            }
             LinuxWindowSystem::Hyprland => {
                 Box::new(adapters::hyprland::HyprlandAdapter::new().await?)
             }
@@ -203,7 +206,7 @@ async fn main() -> Result<()> {
             LinuxWindowSystem::Mutter => Box::new(adapters::mutter::MutterAdapter::new().await?),
             _ => {
                 return Err(anyhow!(
-                    "Unsupported Linux window system: {}\nCurrently Niri, Hyprland, Sway, KWin, and Mutter are supported.",
+                    "Unsupported Linux window system: {}\nCurrently Niri, Umbriel, Hyprland, Sway, KWin, and Mutter are supported.",
                     window_system.name()
                 ));
             }
@@ -274,6 +277,17 @@ async fn main() -> Result<()> {
                             .await?
                     {
                         zummon_debug!("Heuristics (Niri) found window!");
+                        found_window = Some(window_id);
+                    }
+                } else if let Some(umbriel_adapter) = adapter
+                    .as_any_mut()
+                    .downcast_mut::<adapters::umbriel::UmbrielAdapter>()
+                {
+                    if let Some(window_id) = umbriel_adapter
+                        .find_window_with_heuristics(&process_search_name)
+                        .await?
+                    {
+                        zummon_debug!("Heuristics (Umbriel) found window!");
                         found_window = Some(window_id);
                     }
                 } else if let Some(kwin_adapter) = adapter

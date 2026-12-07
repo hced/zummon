@@ -98,6 +98,7 @@ pub enum Platform {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinuxWindowSystem {
     Niri,
+    Umbriel,
     Hyprland,
     Kwin,
     Mutter,
@@ -123,6 +124,13 @@ impl LinuxWindowSystem {
             return LinuxWindowSystem::Niri;
         }
 
+        // Umbriel (noctalia-dev). The CLI resolves its socket itself, so this
+        // only needs to recognise the session; XDG_CURRENT_DESKTOP is the
+        // fallback below for launchers and units that drop the environment.
+        if std::env::var("UMBRIEL_SOCKET").is_ok() {
+            return LinuxWindowSystem::Umbriel;
+        }
+
         // Hyprland
         if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok() {
             return LinuxWindowSystem::Hyprland;
@@ -140,6 +148,12 @@ impl LinuxWindowSystem {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP")
             .unwrap_or_default()
             .to_lowercase();
+        if desktop.contains("umbriel")
+            || std::env::var("XDG_SESSION_DESKTOP")
+                .is_ok_and(|value| value.eq_ignore_ascii_case("umbriel"))
+        {
+            return LinuxWindowSystem::Umbriel;
+        }
         let kde_session = std::env::var("KDE_FULL_SESSION").is_ok_and(|v| v == "true")
             || std::env::var("KDE_SESSION_VERSION").is_ok();
         if desktop.contains("kde") || kde_session {
@@ -155,6 +169,7 @@ impl LinuxWindowSystem {
     pub fn name(&self) -> &'static str {
         match self {
             LinuxWindowSystem::Niri => "Niri",
+            LinuxWindowSystem::Umbriel => "Umbriel",
             LinuxWindowSystem::Hyprland => "Hyprland",
             LinuxWindowSystem::Kwin => "KWin (KDE Plasma)",
             LinuxWindowSystem::Mutter => "Mutter (GNOME)",
