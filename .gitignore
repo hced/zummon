@@ -1,4 +1,5 @@
-# Typical project-based cruft
+# Typical project-based meta stuff
+/_release
 ISSUES.md
 *.orig
 

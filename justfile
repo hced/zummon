@@ -16,6 +16,7 @@ _default:
 build:
     @if [ -z "{{ name }}" ]; then echo "Error: Could not extract 'name' from Cargo.toml" && exit 1; fi
     @cargo build --release
+    @just stage-release
 
 # Build debug binary (optional, for development)
 build-debug:
@@ -127,6 +128,13 @@ config-show:
 # -----------------------------------------------------------------------------
 # Utility Commands
 # -----------------------------------------------------------------------------
+
+# Copy a freshly built release binary into the git-ignored _release staging
+# directory, overwriting any previous build of the same name.
+stage-release binary=name:
+    @mkdir -p _release
+    @cp -f target/release/{{ binary }} _release/{{ binary }}
+    @echo "📦 Staged _release/{{ binary }}"
 
 # Show current package version
 version:
