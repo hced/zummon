@@ -252,8 +252,8 @@ async fn phase1_wax_glob(
                 std::cmp::Ordering::Equal => {}
                 ord => return ord,
             },
-            (Some(_), None) => return std::cmp::Ordering::Less,
-            (None, Some(_)) => return std::cmp::Ordering::Greater,
+            (Some(_), None) => return std::cmp::Ordering::Greater, // prefer versioned
+            (None, Some(_)) => return std::cmp::Ordering::Less,    // prefer versioned
             (None, None) => {}
         }
         if use_mod_time && let (Some(bt), Some(at)) = (&b.mod_time, &a.mod_time) {
@@ -621,9 +621,19 @@ async fn build_glob_candidate(path: &Path, pattern: &str) -> Option<Candidate> {
 }
 
 async fn is_executable(path: &Path, _filename_lower: &str) -> bool {
-    // Explicitly reject shared libraries and static archives
+    // Explicitly reject shared libraries, static archives, and non-executable data files
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        if ["so", "dll", "dylib", "a", "lib", "o"].contains(&ext) {
+        if [
+            "so", "dll", "dylib", "a", "lib", "o",
+            "mo", "po", "pyc", "pyo",
+            "png", "jpg", "jpeg", "gif", "svg", "ico", "bmp", "webp",
+            "txt", "md", "json", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf",
+            "dat", "cache", "log",
+            "desktop", "service", "timer",
+            "locale",
+        ]
+        .contains(&ext)
+        {
             return false;
         }
     }
